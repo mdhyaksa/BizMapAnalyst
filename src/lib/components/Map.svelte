@@ -112,7 +112,7 @@
 		await loader.load();
 
 		map = new google.maps.Map(mapEl, {
-			center: { lat: 3.139, lng: 101.6869 }, // Kuala Lumpur default
+			center: { lat: -6.1376, lng: 106.8146 }, // Stasiun Jakarta Kota (Kota Tua) default
 			zoom: 14,
 			zoomControl: true,
 			mapTypeControl: false,

@@ -1,5 +1,4 @@
 import { env } from '$env/dynamic/private';
-import { GoogleGenAI, Type } from '@google/genai';
 import { searchMultiple, VALID_QUERY_TERMS } from './google-places';
 import type { PlaceCategory } from '$lib/types';
 
@@ -38,22 +37,52 @@ Rules:
 - Reference actual place names from the search results
 - Answer in the same language as the user prompt`;
 
-const searchToolDeclaration = {
-	name: 'search_nearby_places',
-	description:
-		'Search for nearby places to analyze this business opportunity. Choose up to 6 terms most relevant to competition, demand, and structural risks. Always include at least one query targeting direct competitors. Each returns up to 8 results.',
-	parameters: {
-		type: Type.OBJECT,
-		properties: {
-			queries: {
-				type: Type.ARRAY,
-				items: { type: Type.STRING, enum: VALID_QUERY_TERMS },
-				description: 'Array of up to 6 category terms from the allowed enum. Must include at least one term matching the business type for competitor detection.'
-			}
-		},
-		required: ['queries']
+const searchTool = {
+	type: 'function',
+	function: {
+		name: 'search_nearby_places',
+		description:
+			'Search for nearby places to analyze this business opportunity. Choose up to 6 terms most relevant to competition, demand, and structural risks. Always include at least one query targeting direct competitors. Each returns up to 8 results.',
+		parameters: {
+			type: 'object',
+			properties: {
+				queries: {
+					type: 'array',
+					items: { type: 'string', enum: VALID_QUERY_TERMS },
+					description:
+						'Array of up to 6 category terms from the allowed enum. Must include at least one term matching the business type for competitor detection.'
+				}
+			},
+			required: ['queries']
+		}
 	}
 };
+
+const MODEL = 'z-ai/glm-5.3-flash';
+const PROVIDERS = ['relace/fp4', 'coreweave/nvfp4', 'wafer/nvfp4'];
+
+type Message = Record<string, unknown>;
+
+async function chat(apiKey: string, messages: Message[], withTools: boolean) {
+	const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+		method: 'POST',
+		headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+		body: JSON.stringify({
+			model: MODEL,
+			messages,
+			temperature: 0.3,
+			max_tokens: 8000,
+			reasoning: { effort: 'low' },
+			provider: { order: PROVIDERS, allow_fallbacks: false },
+			...(withTools && { tools: [searchTool] })
+		})
+	});
+	if (!res.ok) throw new Error(`OpenRouter ${res.status}: ${await res.text()}`);
+	const data = await res.json();
+	const message = data.choices?.[0]?.message;
+	if (!message) throw new Error(`No response from AI: ${JSON.stringify(data)}`);
+	return message;
+}
 
 interface GenerateReportResult {
 	report: string;
@@ -68,9 +97,8 @@ export async function generateReport(
 	business_description: string,
 	address: string
 ): Promise<GenerateReportResult> {
-	const apiKey = env.GEMINI_API_KEY;
-	if (!apiKey) throw new Error('GEMINI_API_KEY not configured');
-	const ai = new GoogleGenAI({ apiKey });
+	const apiKey = env.OPENROUTER_API_KEY;
+	if (!apiKey) throw new Error('OPENROUTER_API_KEY not configured');
 
 	const userMessage = `Ide bisnis: ${business_description}
 
@@ -83,34 +111,22 @@ Things to note:
 	- gunakan "apartemen" atau "perumahan" untuk pencarian area residensial
 `;
 
+	const messages: Message[] = [
+		{ role: 'system', content: SYSTEM_PROMPT },
+		{ role: 'user', content: userMessage }
+	];
+
 	// Step 1: Initial call with tool
-	const response = await ai.models.generateContent({
-		model: 'gemini-3.1-flash-lite-preview', // gemini 3.1 model should be used
-		contents: [{ role: 'user', parts: [{ text: userMessage }] }],
-		config: {
-			systemInstruction: SYSTEM_PROMPT,
-			temperature: 0.3,
-			maxOutputTokens: 2500,
-			tools: [{ functionDeclarations: [searchToolDeclaration] }]
-		}
-	});
+	const first = await chat(apiKey, messages, true);
+	const toolCall = first.tool_calls?.[0];
 
-	const candidate = response.candidates?.[0];
-	if (!candidate?.content?.parts) {
-		throw new Error('No response from AI');
-	}
-
-	// Check if AI wants to call the tool
-	const functionCall = candidate.content.parts.find((p) => p.functionCall);
-
-	if (!functionCall?.functionCall) {
+	if (!toolCall) {
 		// AI responded directly without tool use — return whatever text it gave
-		const text = candidate.content.parts.find((p) => p.text)?.text ?? '';
-		return { report: text, queries_used: [], places: [] };
+		return { report: first.content ?? '', queries_used: [], places: [] };
 	}
 
 	// Step 2: Execute the tool call
-	const args = functionCall.functionCall.args as { queries: string[] };
+	const args = JSON.parse(toolCall.function.arguments || '{}') as { queries?: string[] };
 	const queries = (args.queries || []).slice(0, 6);
 
 	const searchResults = await searchMultiple(lat, lng, radius_m, queries);
@@ -133,38 +149,18 @@ Things to note:
 		}))
 	}));
 
-	const finalResponse = await ai.models.generateContent({
-		model: 'gemini-3.1-flash-lite-preview', // gemini 3.1 model should be used
-		contents: [
-			{ role: 'user', parts: [{ text: userMessage }] },
-			// Pass ALL parts from first response — gemini includes a thought_signature
-			// that must be echoed back or the API returns a 400 error
-			{ role: 'model', parts: candidate.content.parts },
-			{
-				role: 'user',
-				parts: [
-					{
-						functionResponse: {
-							name: 'search_nearby_places',
-							response: { results: toolResponseData }
-						}
-					}
-				]
-			}
-		],
-		config: {
-			systemInstruction: SYSTEM_PROMPT,
-			temperature: 0.3,
-			maxOutputTokens: 2500
-		}
+	messages.push(first, {
+		role: 'tool',
+		tool_call_id: toolCall.id,
+		content: JSON.stringify({ results: toolResponseData })
 	});
 
-	const finalCandidate = finalResponse.candidates?.[0];
-	if (!finalCandidate?.content?.parts?.find((p) => p.text)) {
-		console.error('[ai-report] Final response has no text part. Parts:', JSON.stringify(finalCandidate?.content?.parts?.map(p => Object.keys(p))));
+	// Tools still declared so the provider accepts the tool-call history
+	const final = await chat(apiKey, messages, true);
+	if (!final.content) {
+		console.error('[ai-report] Final response has no text:', JSON.stringify(final));
 	}
-	const reportText =
-		finalCandidate?.content?.parts?.find((p) => p.text)?.text ?? 'Failed to generate report.';
+	const reportText = final.content || 'Failed to generate report.';
 
 	return {
 		report: reportText,

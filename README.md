@@ -83,7 +83,7 @@ GOOGLE_API_KEY=your-server-side-google-api-key
 VITE_GOOGLE_MAPS_CLIENT_KEY=your-client-side-maps-api-key
 
 # Gemini API key
-GEMINI_API_KEY=your-gemini-api-key
+OPENROUTER_API_KEY=your-openrouter-api-key
 ```
 
 ```bash
@@ -103,7 +103,7 @@ npm run build   # verify build locally
 
 **In Vercel:**
 1. Import the GitHub repository
-2. Add the three environment variables (`GOOGLE_API_KEY`, `VITE_GOOGLE_MAPS_CLIENT_KEY`, `GEMINI_API_KEY`) in Project Settings → Environment Variables
+2. Add the three environment variables (`GOOGLE_API_KEY`, `VITE_GOOGLE_MAPS_CLIENT_KEY`, `OPENROUTER_API_KEY`) in Project Settings → Environment Variables
 3. Deploy
 
 ### GCP API Key Security
